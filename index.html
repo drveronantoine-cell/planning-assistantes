@@ -641,6 +641,29 @@
     </div>
 
     <div class="card stack edit-only" style="margin-top:14px;">
+      <h2 style="font-size:17px;">Arrêt maladie</h2>
+      <p class="hint" style="margin-top:0;">Indique uniquement les dates (sans motif). Les jours d'arrêt apparaissent barrés sur le planning, ne sont pas comptés comme travaillés dans l'export, et ne déduisent aucun CP.</p>
+      <div class="form-row">
+        <div class="field">
+          <label>Assistante</label>
+          <select id="sickEmployee" class="emp-select"></select>
+        </div>
+        <div class="field">
+          <label>Premier jour d'arrêt</label>
+          <input type="date" id="sickStart">
+        </div>
+        <div class="field">
+          <label>Dernier jour d'arrêt (inclus)</label>
+          <input type="date" id="sickEnd">
+        </div>
+      </div>
+      <div>
+        <button class="btn primary" id="sickSubmit">Enregistrer l'arrêt maladie</button>
+      </div>
+      <div id="sickList"></div>
+    </div>
+
+    <div class="card stack edit-only" style="margin-top:14px;">
       <h2 style="font-size:17px;">Correction manuelle du solde</h2>
       <p class="hint" style="margin-top:0;">En cas d'erreur de saisie — pour ajuster directement le solde de CP sans passer par une prise ou une acquisition. Entrez un nombre positif pour ajouter des jours, négatif pour en retirer (ex : -1,5).</p>
       <div class="form-row">
@@ -719,7 +742,7 @@
   <section class="view" id="view-historique">
     <div class="card stack edit-only" style="margin-bottom:14px;">
       <h2 style="font-size:17px;">Export pour le comptable</h2>
-      <p class="hint" style="margin-top:0;">Génère un fichier CSV (ouvrable dans Excel) avec, pour chaque assistante et pour le mois choisi : les dates de CP posés (lundi–vendredi), le nombre de jours travaillés et le nombre de pauses déjeuner.</p>
+      <p class="hint" style="margin-top:0;">Génère un fichier CSV (ouvrable dans Excel) avec, pour chaque assistante et pour le mois choisi : les dates de CP posés (lundi–vendredi), le nombre de jours travaillés, le nombre de pauses déjeuner et les jours d'arrêt maladie.</p>
       <div class="form-row" style="align-items:center;">
         <div class="field" style="max-width:200px;">
           <label>Mois</label>
@@ -1459,6 +1482,9 @@
     const dayIdx = (new Date(dateIso + 'T00:00:00').getDay() + 6) % 7;
     return emp.defaultSchedule[dayIdx] || null;
   }
+  function sickFor(empId, dateIso){
+    return entries.some(e => e.employeeId === empId && e.type === 'maladie' && e.date <= dateIso && dateIso <= (e.dateFin || e.date));
+  }
   function cpTakenFor(empId, dateIso){
     // Approximation : chaque demande de CP couvre `days` jours calendaires consécutifs
     // à partir de sa date de début. Seules les demandes validées (ou saisies par un
@@ -1498,7 +1524,8 @@
       return {
         kind: 'assistante', id: emp.id, name: emp.name, colorIdx: idx,
         slots: slots || [], hours, isDefault,
-        absent: cpTakenFor(emp.id, iso), absentIcon: '🌴', absentLabel: 'CP'
+        absent: cpTakenFor(emp.id, iso) || sickFor(emp.id, iso),
+        absentIcon: sickFor(emp.id, iso) ? '🤒' : '🌴', absentLabel: sickFor(emp.id, iso) ? 'Arrêt maladie' : 'CP'
       };
     });
 
@@ -1516,7 +1543,7 @@
 
   // ---------- Renderers ----------
   function fillEmployeeSelects(){
-    const selects = [$('planEmployee'), $('ajEmployee'), $('cpEmployee'), $('acqEmployee'), $('corEmployee'), $('schedEmployee')];
+    const selects = [$('planEmployee'), $('ajEmployee'), $('cpEmployee'), $('acqEmployee'), $('corEmployee'), $('schedEmployee'), $('sickEmployee')];
     selects.forEach(sel => {
       const prev = sel.value;
       sel.innerHTML = employees.length
@@ -1685,6 +1712,22 @@
 
     $('corRecent').querySelectorAll('[data-delete]').forEach(btn => {
       btn.addEventListener('click', () => deleteEntry(btn.dataset.delete));
+    });
+
+    const sickEntries = entries.filter(e => e.type === 'maladie').sort((a,b) => b.date.localeCompare(a.date));
+    $('sickList').innerHTML = sickEntries.length ? sickEntries.map(e => {
+      const em = employees.find(x => x.id === e.employeeId);
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--surface-2);">
+          <div>
+            <div style="font-weight:600; font-size:13px;">🤒 ${em ? escapeHtml(em.name) : '—'}</div>
+            <div style="font-size:12px; color:var(--text-muted);">du ${fmtDate(e.date)} au ${fmtDate(e.dateFin || e.date)}</div>
+          </div>
+          <button class="edit-only btn small danger-ghost" data-sick-delete="${e.id}">Suppr.</button>
+        </div>`;
+    }).join('') : `<div class="empty">Aucun arrêt maladie enregistré.</div>`;
+    $('sickList').querySelectorAll('[data-sick-delete]').forEach(btn => {
+      btn.addEventListener('click', () => deleteEntry(btn.dataset.sickDelete));
     });
 
     const pendingCP = entries.filter(e => e.type === 'cp_pris' && e.status === 'pending')
@@ -2126,7 +2169,7 @@
     const fmtShort = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 
     const rows = [];
-    rows.push(['Assistante','CP posés (nb de jours Lun-Ven)','Dates des CP posés (Lun-Ven)','Jours travaillés','Pauses déjeuner'].map(csvEscape).join(';'));
+    rows.push(['Assistante','CP posés (nb de jours Lun-Ven)','Dates des CP posés (Lun-Ven)','Jours travaillés','Pauses déjeuner','Jours d\'arrêt maladie (jours prévus au planning)'].map(csvEscape).join(';'));
 
     employees.forEach(emp => {
       // Dates de CP validés tombant dans le mois
@@ -2136,10 +2179,11 @@
       const cpList = [...cpDates].sort();
 
       // Jours travaillés et pauses déjeuner d'après le planning (horaire habituel + modifications)
-      let worked = 0, lunches = 0;
+      let worked = 0, lunches = 0, sickDays = 0;
       for(let n = 1; n <= daysInMonth; n++){
         const iso = `${year}-${month}-${String(n).padStart(2, '0')}`;
         if(cpDates.has(iso)) continue; // en CP : pas travaillé
+        const sick = sickFor(emp.id, iso);
         const explicit = planningFor(emp.id, iso);
         let slots;
         if(explicit) slots = normalizePlanSlots(explicit);
@@ -2148,12 +2192,13 @@
           slots = normalizeDaySlots(defaultScheduleFor(emp.id, iso));
         }
         if(!slots || !slots.length) continue; // jour non travaillé
+        if(sick){ sickDays++; continue; } // arrêt maladie : prévu mais pas travaillé
         worked++;
         if(slots.length >= 2) lunches++; // matin + après-midi = une pause déjeuner
       }
 
       rows.push([
-        emp.name, cpList.length, cpList.map(fmtShort).join(' '), worked, lunches
+        emp.name, cpList.length, cpList.map(fmtShort).join(' '), worked, lunches, sickDays
       ].map(csvEscape).join(';'));
     });
 
@@ -2179,7 +2224,7 @@
       return;
     }
 
-    const labels = { travail: 'Pointage', cp_pris: 'CP posé', cp_acquis: 'CP acquis', ajustement: 'Ajustement', cp_correction: 'Correction CP' };
+    const labels = { travail: 'Pointage', cp_pris: 'CP posé', cp_acquis: 'CP acquis', ajustement: 'Ajustement', cp_correction: 'Correction CP', maladie: 'Arrêt maladie' };
     const rows = list.map(e => {
       const emp = employees.find(x => x.id === e.employeeId);
       let detail, tagClass = e.type;
@@ -2192,6 +2237,7 @@
         detail = `${e.days >= 0 ? '+' : ''}${e.days} j${e.label ? ' — ' + escapeHtml(e.label) : ''}`;
         tagClass = 'ajustement' + (e.days >= 0 ? ' credit' : '');
       }
+      else if(e.type === 'maladie') detail = `du ${fmtDate(e.date)} au ${fmtDate(e.dateFin || e.date)}`;
       else detail = `${e.days} j`;
       return `
         <tr>
@@ -3553,6 +3599,22 @@
     if(ok) showToast(status === 'pending' ? 'Votre demande de CP a bien été enregistrée, en attente de validation.' : 'CP enregistrés.');
   }
 
+  async function addSickLeave(){
+    if(!editUnlocked) return;
+    const employeeId = $('sickEmployee').value;
+    const start = $('sickStart').value;
+    const end = $('sickEnd').value || start;
+    if(!employeeId){ alert('Ajoutez d\'abord une assistante dans l\'onglet Équipe.'); return; }
+    if(!start){ alert('Merci de renseigner le premier jour d\'arrêt.'); return; }
+    if(end < start){ alert('Le dernier jour d\'arrêt doit être après le premier jour.'); return; }
+    entries.push({ id: uid(), employeeId, date: start, dateFin: end, type: 'maladie' });
+    const ok = await saveEntries();
+    $('sickStart').value = '';
+    $('sickEnd').value = '';
+    renderAll();
+    if(ok) showToast('Arrêt maladie enregistré.');
+  }
+
   async function addAcquisition(){
     if(!editUnlocked) return;
     const employeeId = $('acqEmployee').value;
@@ -3667,6 +3729,7 @@
     $('empCancelEdit').addEventListener('click', cancelEditEmployee);
     $('ajSubmit').addEventListener('click', addAjustement);
     $('cpSubmit').addEventListener('click', addCPPris);
+    $('sickSubmit').addEventListener('click', addSickLeave);
     $('cpPeriodStart').addEventListener('change', updateCPComputedDays);
     $('cpPeriodReturn').addEventListener('change', updateCPComputedDays);
     updateCPComputedDays();
