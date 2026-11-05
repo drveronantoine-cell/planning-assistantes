@@ -736,6 +736,14 @@
         <button class="btn primary" id="schedSave">Enregistrer les horaires habituels</button>
       </div>
     </div>
+
+    <div class="card stack edit-only" style="margin-top:14px;">
+      <h2 style="font-size:17px;">Affichage des horaires</h2>
+      <p class="hint" style="margin-top:0;">Génère une page prête à imprimer (ou à enregistrer en PDF) avec les horaires habituels de chaque assistante, jour par jour, avec le praticien et les tâches prévues. Elle reprend les horaires enregistrés ci-dessus.</p>
+      <div>
+        <button class="btn primary" id="schedPrintBtn">🖨 Ouvrir la page à imprimer</button>
+      </div>
+    </div>
   </section>
 
   <!-- HISTORIQUE -->
@@ -1885,6 +1893,75 @@
   function weeklyScheduledHours(emp){
     if(!emp || !emp.defaultSchedule) return 0;
     return emp.defaultSchedule.reduce((sum, day) => sum + totalSlotsHours(normalizeDaySlots(day)), 0);
+  }
+
+  function printSchedules(){
+    if(!employees.length){ alert('Ajoutez d\'abord une assistante dans l\'onglet Équipe.'); return; }
+    const dayLabels = ['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'];
+    const cabinet = 'Cabinet ASM';
+    const dateLabel = new Date().toLocaleDateString('fr-FR', {day:'2-digit', month:'long', year:'numeric'});
+    const blocks = employees.map(emp => {
+      let total = 0;
+      const rowsHtml = dayLabels.map((label, i) => {
+        const slots = normalizeDaySlots(emp.defaultSchedule && emp.defaultSchedule[i]);
+        if(!slots || !slots.length) return `<tr><td class="day">${label}</td><td class="off" colspan="3">Repos</td></tr>`;
+        total += totalSlotsHours(slots);
+        const hours = slots.map(sl => `${sl.start} – ${sl.end}`).join('<br>');
+        const withPract = slots.map(sl => {
+          const pr = sl.practId ? practitioners.find(x => x.id === sl.practId) : null;
+          return pr ? escapeHtml(pr.name) : '';
+        }).filter(Boolean).join('<br>');
+        const tasks = slots.filter(sl => sl.task).map(sl =>
+          `${escapeHtml(sl.task)}${sl.taskStart ? ` (${sl.taskStart} – ${sl.taskEnd})` : ''}`).join('<br>');
+        return `<tr><td class="day">${label}</td><td>${hours}</td><td>${withPract || '—'}</td><td>${tasks || '—'}</td></tr>`;
+      }).join('');
+      return `
+        <section>
+          <h2>${escapeHtml(emp.name)}</h2>
+          <p class="sub">Contrat : ${emp.weeklyHours} h par semaine · ${total.toFixed(2).replace('.', ',')} h planifiées</p>
+          <table>
+            <thead><tr><th>Jour</th><th>Horaires</th><th>Praticien</th><th>Tâches prévues</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </section>`;
+    }).join('');
+
+    const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
+      <title>Horaires de travail — ${cabinet}</title>
+      <style>
+        body{font-family:Arial, Helvetica, sans-serif; color:#111; margin:24px;}
+        h1{font-size:20px; margin:0 0 4px;}
+        .meta{color:#555; font-size:12px; margin-bottom:18px;}
+        section{margin-bottom:22px; page-break-inside:avoid;}
+        h2{font-size:16px; margin:0 0 2px;}
+        .sub{font-size:12px; color:#555; margin:0 0 6px;}
+        table{border-collapse:collapse; width:100%; font-size:13px;}
+        th, td{border:1px solid #888; padding:6px 8px; text-align:left; vertical-align:top;}
+        th{background:#eee;}
+        td.day{font-weight:bold; width:90px;}
+        td.off{color:#777; font-style:italic;}
+        @media print{ body{margin:12mm;} .noprint{display:none;} }
+      </style></head><body>
+      <h1>Horaires de travail du personnel — ${cabinet}</h1>
+      <div class="meta">Horaires habituels · mis à jour le ${dateLabel}</div>
+      ${blocks}
+      <button class="noprint" onclick="window.print()">Imprimer</button>
+    </body></html>`;
+
+    const w = window.open('', '_blank');
+    if(w){
+      w.document.open(); w.document.write(html); w.document.close();
+      w.focus();
+      setTimeout(() => { try{ w.print(); }catch(e){} }, 400);
+    }else{
+      // Pop-up bloquée : on propose le fichier en téléchargement
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'horaires-affichage.html';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
   }
 
   async function saveDefaultSchedule(){
@@ -3802,6 +3879,7 @@
 
     $('schedEmployee').addEventListener('change', renderScheduleEditor);
     $('schedSave').addEventListener('click', saveDefaultSchedule);
+    $('schedPrintBtn').addEventListener('click', printSchedules);
 
     $('sections').addEventListener('click', (e) => {
       const btn = e.target.closest('.section-btn');
