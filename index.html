@@ -134,6 +134,7 @@
   .segmented button.active[data-value="suggestion"]{background:var(--accent-tint); color:#8A5E1F;}
   .segmented button.active[data-view]{background:var(--primary-dark); color:white;}
   .segmented button.active[data-period]{background:var(--primary-dark); color:white;}
+  .segmented button.active[data-variant]{background:var(--primary-dark); color:white;}
   .segmented button.active[data-value="days"], .segmented button.active[data-value="period"]{background:var(--primary-dark); color:white;}
   .segmented button + button{border-left:1px solid var(--border);}
 
@@ -435,6 +436,7 @@
         </div>
         <div class="hint" style="margin-top:0; flex:2; min-width:220px;">Cliquez sur une plage vide de la colonne pour créer un créneau pour l'assistante sélectionnée. Cliquez sur un créneau existant pour le modifier ou le supprimer.</div>
       </div>
+      <div id="planVariantBox" class="edit-only stack" style="margin-top:10px; gap:6px;"></div>
       <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:10px;">
         <div class="segmented" id="planViewToggle">
           <button type="button" class="active" data-view="agenda">Vue agenda</button>
@@ -527,6 +529,7 @@
       <div class="form-row">
         <button class="btn primary" id="planSave">Enregistrer le créneau</button>
         <button class="btn ghost" id="planOff">Jour non travaillé</button>
+        <button class="btn ghost" id="planFormation">🎓 Formation</button>
         <button class="btn danger-ghost" id="planDelete" style="display:none;">Rétablir l'horaire habituel</button>
       </div>
     </div>
@@ -730,6 +733,22 @@
           <select id="schedEmployee" class="emp-select"></select>
         </div>
       </div>
+      <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+        <input type="checkbox" id="schedAlt">
+        Cette assistante a deux plannings (A et B), choisis semaine par semaine
+      </label>
+      <div id="schedAltPanel" style="display:none;" class="stack">
+        <div class="form-row" style="align-items:flex-end;">
+          <div class="field" style="flex:none;">
+            <label>Planning à modifier</label>
+            <div class="segmented" id="schedVariant">
+              <button type="button" class="active" data-variant="A">Planning A</button>
+              <button type="button" data-variant="B">Planning B</button>
+            </div>
+          </div>
+        </div>
+        <p class="hint" style="margin-top:0;" id="schedAltHint"></p>
+      </div>
       <div id="schedGrid" class="sched-grid"></div>
       <div class="hint" id="schedTotalHours" style="margin-top:0; font-weight:600;"></div>
       <div>
@@ -750,7 +769,7 @@
   <section class="view" id="view-historique">
     <div class="card stack edit-only" style="margin-bottom:14px;">
       <h2 style="font-size:17px;">Export pour le comptable</h2>
-      <p class="hint" style="margin-top:0;">Génère un fichier CSV (ouvrable dans Excel) avec, pour chaque assistante et pour le mois choisi : les dates de CP posés (lundi–vendredi), le nombre de jours travaillés, le nombre de pauses déjeuner et les jours d'arrêt maladie.</p>
+      <p class="hint" style="margin-top:0;">Génère un fichier CSV (ouvrable dans Excel) avec, pour chaque assistante et pour le mois choisi : les dates de CP posés (lundi–vendredi), le nombre de jours travaillés, le nombre de pauses déjeuner (donc de tickets restaurant, jours de formation inclus), les jours d'arrêt maladie et les jours de formation.</p>
       <div class="form-row" style="align-items:center;">
         <div class="field" style="max-width:200px;">
           <label>Mois</label>
@@ -1484,11 +1503,30 @@
     const e = entries.find(x => x.employeeId === empId && x.type === 'travail' && x.date === dateIso);
     return e ? e.hours : null;
   }
+  // Semaine A ou B (assistantes avec deux plannings, choisis semaine par semaine dans l'onglet Planning)
+  function mondayOf(d){ return addDays(d, -((d.getDay() + 6) % 7)); }
+  function weekVariantFor(emp, dateIso){
+    if(!emp || !emp.altWeeks) return 'A';
+    const mon = isoOf(mondayOf(new Date(dateIso + 'T00:00:00')));
+    return (emp.weekVariants && emp.weekVariants[mon] === 'B') ? 'B' : 'A';
+  }
+  function scheduleOf(emp, variant){
+    if(!emp) return [];
+    return (variant === 'B' ? emp.defaultScheduleB : emp.defaultSchedule) || [];
+  }
   function defaultScheduleFor(empId, dateIso){
     const emp = employees.find(e => e.id === empId);
     if(!emp || !emp.defaultSchedule) return null;
     const dayIdx = (new Date(dateIso + 'T00:00:00').getDay() + 6) % 7;
-    return emp.defaultSchedule[dayIdx] || null;
+    return scheduleOf(emp, weekVariantFor(emp, dateIso))[dayIdx] || null;
+  }
+  // Jour de formation (ex. contrat de professionnalisation) : pas d'horaire, mais une pause déjeuner (ticket restaurant)
+  function formationFor(empId, dateIso){
+    const explicit = planningFor(empId, dateIso);
+    if(explicit) return !!explicit.formation;
+    if(isFrenchHoliday(dateIso)) return false;
+    const day = defaultScheduleFor(empId, dateIso);
+    return !!(day && day.formation);
   }
   function sickFor(empId, dateIso){
     return entries.some(e => e.employeeId === empId && e.type === 'maladie' && e.date <= dateIso && dateIso <= (e.dateFin || e.date));
@@ -1532,6 +1570,7 @@
       return {
         kind: 'assistante', id: emp.id, name: emp.name, colorIdx: idx,
         slots: slots || [], hours, isDefault,
+        formation: formationFor(emp.id, iso),
         absent: cpTakenFor(emp.id, iso) || sickFor(emp.id, iso),
         absentIcon: sickFor(emp.id, iso) ? '🤒' : '🌴', absentLabel: sickFor(emp.id, iso) ? 'Arrêt maladie' : 'CP'
       };
@@ -1546,7 +1585,7 @@
       };
     });
 
-    return [...fromEmployees, ...fromPract].filter(x => x.slots.length || x.absent);
+    return [...fromEmployees, ...fromPract].filter(x => x.slots.length || x.absent || x.formation);
   }
 
   // ---------- Renderers ----------
@@ -1788,6 +1827,8 @@
     renderScheduleEditor();
   }
 
+  let schedVariant = 'A';
+
   function renderScheduleEditor(){
     const grid = $('schedGrid');
     if(!employees.length){
@@ -1795,22 +1836,36 @@
       return;
     }
     const emp = employees.find(e => e.id === $('schedEmployee').value) || employees[0];
-    const schedule = (emp && emp.defaultSchedule) || [];
+    if(!emp.altWeeks) schedVariant = 'A';
+    const schedule = scheduleOf(emp, schedVariant);
+    $('schedAlt').checked = !!emp.altWeeks;
+    $('schedAltPanel').style.display = emp.altWeeks ? '' : 'none';
+    document.querySelectorAll('#schedVariant button').forEach(b => b.classList.toggle('active', b.dataset.variant === schedVariant));
+    $('schedAltHint').textContent = emp.altWeeks
+      ? `Vous modifiez le planning ${schedVariant}. Enregistrez avant de passer à l'autre planning. Par défaut une semaine est en planning A ; choisissez le planning de chaque semaine dans l'onglet Planning.`
+      : '';
     const practOptions = (selected) => `<option value="">— aucun binôme —</option>` +
       practitioners.map(p => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>🩺 ${escapeHtml(p.name)}</option>`).join('');
     grid.innerHTML = DAY_NAMES.map((name, i) => {
       const day = schedule[i] || null;
       const slots = normalizeDaySlots(day) || [];
-      const checked = day ? 'checked' : '';
+      const isForm = !!(day && day.formation);
+      const checked = (day && !isForm) ? 'checked' : '';
       const slot0 = slots[0] || { start: '09:00', end: '12:30' };
       const slot1 = slots[1] || { start: '14:00', end: '18:00' };
       const hasSlot2 = slots.length > 1;
       return `
         <div class="sched-row" data-day="${i}">
           <div class="sched-day">${name}</div>
-          <div class="sched-toggle">
-            <input type="checkbox" id="schedOn${i}" ${checked}>
-            <label for="schedOn${i}">Travaille</label>
+          <div class="sched-toggle" style="flex-direction:column; align-items:flex-start; gap:4px;">
+            <div style="display:flex; align-items:center; gap:6px;">
+              <input type="checkbox" id="schedOn${i}" ${checked}>
+              <label for="schedOn${i}">Travaille</label>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <input type="checkbox" id="schedForm${i}" ${isForm ? 'checked' : ''}>
+              <label for="schedForm${i}">🎓 Formation</label>
+            </div>
           </div>
           <div style="display:flex; flex-direction:column; gap:6px;">
             <div class="sched-times">
@@ -1848,8 +1903,15 @@
     }).join('');
 
     for(let i=0; i<7; i++){
+      $('schedForm'+i).addEventListener('change', (e) => {
+        if(e.target.checked){
+          $('schedOn'+i).checked = false;
+          $('schedOn'+i).dispatchEvent(new Event('change'));
+        }
+      });
       $('schedOn'+i).addEventListener('change', (e) => {
         const on = e.target.checked;
+        if(on) $('schedForm'+i).checked = false;
         $('schedStart'+i+'_0').disabled = !on;
         $('schedEnd'+i+'_0').disabled = !on;
         $('schedPract'+i+'_0').disabled = !on;
@@ -1892,7 +1954,9 @@
 
   function weeklyScheduledHours(emp){
     if(!emp || !emp.defaultSchedule) return 0;
-    return emp.defaultSchedule.reduce((sum, day) => sum + totalSlotsHours(normalizeDaySlots(day)), 0);
+    const total = (sch) => (sch || []).reduce((sum, day) => sum + totalSlotsHours(normalizeDaySlots(day)), 0);
+    if(emp.altWeeks && emp.defaultScheduleB) return (total(emp.defaultSchedule) + total(emp.defaultScheduleB)) / 2; // moyenne A/B
+    return total(emp.defaultSchedule);
   }
 
   function printSchedules(){
@@ -1900,10 +1964,11 @@
     const dayLabels = ['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'];
     const cabinet = 'Cabinet ASM';
     const dateLabel = new Date().toLocaleDateString('fr-FR', {day:'2-digit', month:'long', year:'numeric'});
-    const blocks = employees.map(emp => {
+    const tableFor = (emp, schedule) => {
       let total = 0;
       const rowsHtml = dayLabels.map((label, i) => {
-        const slots = normalizeDaySlots(emp.defaultSchedule && emp.defaultSchedule[i]);
+        if(schedule[i] && schedule[i].formation) return `<tr><td class="day">${label}</td><td colspan="3"><strong>Formation</strong></td></tr>`;
+        const slots = normalizeDaySlots(schedule[i]);
         if(!slots || !slots.length) return `<tr><td class="day">${label}</td><td class="off" colspan="3">Repos</td></tr>`;
         total += totalSlotsHours(slots);
         const hours = slots.map(sl => `${sl.start} – ${sl.end}`).join('<br>');
@@ -1915,14 +1980,32 @@
           `${escapeHtml(sl.task)}${sl.taskStart ? ` (${sl.taskStart} – ${sl.taskEnd})` : ''}`).join('<br>');
         return `<tr><td class="day">${label}</td><td>${hours}</td><td>${withPract || '—'}</td><td>${tasks || '—'}</td></tr>`;
       }).join('');
-      return `
-        <section>
-          <h2>${escapeHtml(emp.name)}</h2>
-          <p class="sub">Contrat : ${emp.weeklyHours} h par semaine · ${total.toFixed(2).replace('.', ',')} h planifiées</p>
+      return { total, html: `
           <table>
             <thead><tr><th>Jour</th><th>Horaires</th><th>Praticien</th><th>Tâches prévues</th></tr></thead>
             <tbody>${rowsHtml}</tbody>
-          </table>
+          </table>` };
+    };
+    const blocks = employees.map(emp => {
+      if(emp.altWeeks && emp.defaultScheduleB){
+        const ta = tableFor(emp, scheduleOf(emp, 'A'));
+        const tb = tableFor(emp, scheduleOf(emp, 'B'));
+        return `
+        <section>
+          <h2>${escapeHtml(emp.name)}</h2>
+          <p class="sub">Contrat : ${emp.weeklyHours} h par semaine · deux plannings alternés une semaine sur deux</p>
+          <p class="sub"><strong>Planning A</strong> — ${ta.total.toFixed(2).replace('.', ',')} h planifiées</p>
+          ${ta.html}
+          <p class="sub" style="margin-top:12px;"><strong>Planning B</strong> — ${tb.total.toFixed(2).replace('.', ',')} h planifiées</p>
+          ${tb.html}
+        </section>`;
+      }
+      const t = tableFor(emp, scheduleOf(emp, 'A'));
+      return `
+        <section>
+          <h2>${escapeHtml(emp.name)}</h2>
+          <p class="sub">Contrat : ${emp.weeklyHours} h par semaine · ${t.total.toFixed(2).replace('.', ',')} h planifiées</p>
+          ${t.html}
         </section>`;
     }).join('');
 
@@ -1970,6 +2053,7 @@
     if(!emp){ alert('Ajoutez d\'abord une assistante dans l\'onglet Équipe.'); return; }
     const schedule = [];
     for(let i=0; i<7; i++){
+      if($('schedForm'+i).checked){ schedule.push({ formation: true, slots: [] }); continue; }
       const on = $('schedOn'+i).checked;
       if(!on){ schedule.push(null); continue; }
       const start0 = $('schedStart'+i+'_0').value;
@@ -2002,10 +2086,72 @@
       }
       schedule.push({ slots });
     }
-    emp.defaultSchedule = schedule;
+    if(schedVariant === 'B') emp.defaultScheduleB = schedule;
+    else emp.defaultSchedule = schedule;
+    const ok = await saveEmployees();
+    renderAll();
+    if(ok) showToast(emp.altWeeks ? `Planning ${schedVariant} enregistré.` : 'Horaires habituels enregistrés.');
+  }
+
+  function renderPlanVariantBox(){
+    const box = $('planVariantBox');
+    if(!box) return;
+    const alt = employees.filter(e => e.altWeeks);
+    if(!alt.length){ box.innerHTML = ''; return; }
+    const monIso = isoOf(mondayOf(planPeriod === 'day' ? planDayCursor : planWeekStart));
+    box.innerHTML = alt.map(emp => {
+      const v = weekVariantFor(emp, monIso);
+      return `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span style="font-size:13px; font-weight:600;">${escapeHtml(emp.name)} — planning de la semaine du ${fmtDate(monIso)} :</span>
+        <div class="segmented">
+          <button type="button" class="${v === 'A' ? 'active' : ''}" data-variant="A" data-emp-variant="${emp.id}">Planning A</button>
+          <button type="button" class="${v === 'B' ? 'active' : ''}" data-variant="B" data-emp-variant="${emp.id}">Planning B</button>
+        </div>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-emp-variant]').forEach(btn => {
+      btn.addEventListener('click', () => setWeekVariant(btn.dataset.empVariant, monIso, btn.dataset.variant));
+    });
+  }
+
+  async function setWeekVariant(empId, monIso, variant){
+    if(!editUnlocked) return;
+    const emp = employees.find(e => e.id === empId);
+    if(!emp) return;
+    const old = weekVariantFor(emp, monIso);
+    if(old === variant) return;
+    // Retire les créneaux de cette semaine déjà générés automatiquement à partir de l'ancien planning
+    for(let i = 0; i < 7; i++){
+      const iso = isoOf(addDays(new Date(monIso + 'T00:00:00'), i));
+      const oldDay = scheduleOf(emp, old)[i];
+      const oldSlots = normalizeDaySlots(oldDay);
+      entries = entries.filter(e => {
+        if(!(e.employeeId === empId && e.type === 'planning' && e.date === iso && !e.off)) return true;
+        return !(oldSlots && JSON.stringify(normalizePlanSlots(e)) === JSON.stringify(oldSlots));
+      });
+    }
+    if(!emp.weekVariants) emp.weekVariants = {};
+    if(variant === 'B') emp.weekVariants[monIso] = 'B'; else delete emp.weekVariants[monIso];
+    const ok1 = await saveEmployees();
+    const ok2 = await saveEntries();
+    renderAll();
+    if(ok1 && ok2) showToast(`${emp.name} : planning ${variant} pour cette semaine.`);
+  }
+
+  async function toggleAltWeeks(){
+    if(!editUnlocked) return;
+    const emp = employees.find(e => e.id === $('schedEmployee').value);
+    if(!emp) return;
+    emp.altWeeks = $('schedAlt').checked;
+    if(emp.altWeeks){
+      if(!emp.weekVariants) emp.weekVariants = {};
+      if(!emp.defaultScheduleB) emp.defaultScheduleB = JSON.parse(JSON.stringify(emp.defaultSchedule || []));
+    }
+    schedVariant = 'A';
     await saveEmployees();
     renderAll();
   }
+
 
   // ---- Horaires habituels des praticiens ----
   function fillPractitionerSelect(sel){
@@ -2193,7 +2339,7 @@
       const schedule = emp.defaultSchedule || [];
       weekDates.forEach(d => {
         const dayIdx = (d.getDay() + 6) % 7;
-        const day = schedule[dayIdx];
+        const day = defaultScheduleFor(emp.id, isoOf(d));
         if(!day) return;
         const slots = normalizeDaySlots(day);
         if(!slots || !slots.length) return;
@@ -2246,7 +2392,7 @@
     const fmtShort = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 
     const rows = [];
-    rows.push(['Assistante','CP posés (nb de jours Lun-Ven)','Dates des CP posés (Lun-Ven)','Jours travaillés','Pauses déjeuner','Jours d\'arrêt maladie (jours prévus au planning)'].map(csvEscape).join(';'));
+    rows.push(['Assistante','CP posés (nb de jours Lun-Ven)','Dates des CP posés (Lun-Ven)','Jours travaillés','Pauses déjeuner (= tickets restaurant, formations incluses)','Jours d\'arrêt maladie (jours prévus au planning)','Jours de formation'].map(csvEscape).join(';'));
 
     employees.forEach(emp => {
       // Dates de CP validés tombant dans le mois
@@ -2256,7 +2402,7 @@
       const cpList = [...cpDates].sort();
 
       // Jours travaillés et pauses déjeuner d'après le planning (horaire habituel + modifications)
-      let worked = 0, lunches = 0, sickDays = 0;
+      let worked = 0, lunches = 0, sickDays = 0, formationDays = 0;
       for(let n = 1; n <= daysInMonth; n++){
         const iso = `${year}-${month}-${String(n).padStart(2, '0')}`;
         if(cpDates.has(iso)) continue; // en CP : pas travaillé
@@ -2268,6 +2414,11 @@
           if(isFrenchHoliday(iso)) continue; // jour férié sans saisie manuelle : non travaillé
           slots = normalizeDaySlots(defaultScheduleFor(emp.id, iso));
         }
+        if(formationFor(emp.id, iso)){
+          // formation : pas d'horaire, mais une pause déjeuner (= un ticket restaurant)
+          if(sick) sickDays++; else { formationDays++; lunches++; }
+          continue;
+        }
         if(!slots || !slots.length) continue; // jour non travaillé
         if(sick){ sickDays++; continue; } // arrêt maladie : prévu mais pas travaillé
         worked++;
@@ -2275,7 +2426,7 @@
       }
 
       rows.push([
-        emp.name, cpList.length, cpList.map(fmtShort).join(' '), worked, lunches, sickDays
+        emp.name, cpList.length, cpList.map(fmtShort).join(' '), worked, lunches, sickDays, formationDays
       ].map(csvEscape).join(';'));
     });
 
@@ -2429,8 +2580,13 @@
       const lanes = occupants.length || 1;
 
       const fullAbsentNoSlots = occupants.filter(o => o.absent && !o.slots.length);
-      const bannerHtml = fullAbsentNoSlots.length
-        ? `<div class="cal-absent-banner">${fullAbsentNoSlots.map(o => o.absentIcon + ' ' + escapeHtml(o.name)).join(' · ')}</div>`
+      const formationOnly = occupants.filter(o => o.formation && !o.absent && !o.slots.length);
+      const bannerItems = [
+        ...fullAbsentNoSlots.map(o => o.absentIcon + ' ' + escapeHtml(o.name)),
+        ...formationOnly.map(o => '🎓 ' + escapeHtml(o.name) + ' (formation)')
+      ];
+      const bannerHtml = bannerItems.length
+        ? `<div class="cal-absent-banner">${bannerItems.join(' · ')}</div>`
         : '';
 
       const blocksHtml = occupants.map((x, laneIdx) => {
@@ -2514,6 +2670,7 @@
     });
 
     renderPlanningList(weekDates);
+    renderPlanVariantBox();
   }
 
   function renderPlanningList(weekDates){
@@ -2525,7 +2682,7 @@
     $('planList').innerHTML = weekDates.map(d => {
       const iso = isoOf(d);
       const dayLabel = `${DAY_NAMES[(d.getDay()+6)%7]} ${d.toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit'})}`;
-      const occupants = dayOccupants(iso).filter(o => o.slots.length || o.absent);
+      const occupants = dayOccupants(iso).filter(o => o.slots.length || o.absent || o.formation);
       occupants.sort((a,b) => {
         const at = a.slots[0] ? a.slots[0].start : '99:99';
         const bt = b.slots[0] ? b.slots[0].start : '99:99';
@@ -2537,7 +2694,7 @@
       const rowsHtml = occupants.map(o => {
         const c = o.kind === 'praticien' ? practColor(o.colorIdx) : empColor(o.colorIdx);
         const kindPrefix = o.kind === 'praticien' ? '🩺 ' : '';
-        const timeLabel = o.slots.length ? formatSlotsLabel(o.slots) : '—';
+        const timeLabel = o.slots.length ? formatSlotsLabel(o.slots) : (o.formation ? 'Formation' : '—');
         const extras = [];
         o.slots.forEach(slot => {
           if(slot.practId){
@@ -2548,7 +2705,7 @@
             extras.push(`📋 ${escapeHtml(slot.task)}${slot.taskStart ? ` (${slot.taskStart}–${slot.taskEnd})` : ''}`);
           }
         });
-        const flag = o.absent ? `<span class="plan-list-flag">${o.absentIcon} ${escapeHtml(o.absentLabel)}</span>` : '';
+        const flag = o.absent ? `<span class="plan-list-flag">${o.absentIcon} ${escapeHtml(o.absentLabel)}</span>` : (o.formation && !o.slots.length ? `<span class="plan-list-flag">🎓 Formation</span>` : '');
         const clickAttrs = o.kind === 'assistante' ? `data-emp="${o.id}" data-date="${iso}"` : `data-readonly="1"`;
         const title = `${kindPrefix}${escapeHtml(o.name)} · ${timeLabel}${extras.length ? ' · ' + extras.join(' · ') : ''}${o.absent ? ' — ' + o.absentLabel : ''}`;
         return `<div class="plan-list-row" ${clickAttrs} title="${title}">
@@ -2703,6 +2860,20 @@
     $('planEditor').style.display = 'none';
     renderAll();
     if(ok) showToast('Journée marquée comme non travaillée.');
+  }
+
+  async function markPlanFormation(){
+    if(!editUnlocked) return;
+    if(!planSelectedCell) return;
+    entries = entries.filter(e => !(e.employeeId === planSelectedCell.employeeId && e.type === 'planning' && e.date === planSelectedCell.date));
+    entries.push({
+      id: uid(), employeeId: planSelectedCell.employeeId, date: planSelectedCell.date,
+      type: 'planning', slots: [], hours: 0, formation: true
+    });
+    const ok = await saveEntries();
+    $('planEditor').style.display = 'none';
+    renderAll();
+    if(ok) showToast('Journée de formation enregistrée (pause déjeuner comptée).');
   }
 
   async function deletePlanCell(){
@@ -3866,6 +4037,7 @@
     $('planSave').addEventListener('click', savePlanCell);
     $('planDelete').addEventListener('click', deletePlanCell);
     $('planOff').addEventListener('click', markPlanOff);
+    $('planFormation').addEventListener('click', markPlanFormation);
     $('planEditorClose').addEventListener('click', () => { $('planEditor').style.display = 'none'; });
     $('planApplyDefaults').addEventListener('click', applyDefaultsToWeek);
     $('planViewToggle').addEventListener('click', (e) => {
@@ -3879,6 +4051,12 @@
 
     $('schedEmployee').addEventListener('change', renderScheduleEditor);
     $('schedSave').addEventListener('click', saveDefaultSchedule);
+    $('schedAlt').addEventListener('change', toggleAltWeeks);
+    $('schedVariant').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if(!b) return;
+      schedVariant = b.dataset.variant;
+      renderScheduleEditor();
+    });
     $('schedPrintBtn').addEventListener('click', printSchedules);
 
     $('sections').addEventListener('click', (e) => {
