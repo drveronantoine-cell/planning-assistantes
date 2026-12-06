@@ -132,6 +132,7 @@
   .segmented button.active[data-value="debit"]{background:var(--danger-tint); color:var(--danger);}
   .segmented button.active[data-value="probleme"]{background:var(--danger-tint); color:var(--danger);}
   .segmented button.active[data-value="suggestion"]{background:var(--accent-tint); color:#8A5E1F;}
+  .segmented button.active[data-role]{background:var(--primary-dark); color:white;}
   .segmented button.active[data-view]{background:var(--primary-dark); color:white;}
   .segmented button.active[data-period]{background:var(--primary-dark); color:white;}
   .segmented button.active[data-variant]{background:var(--primary-dark); color:white;}
@@ -410,7 +411,7 @@
   <section class="view active" id="view-dashboard">
     <div class="section-title">
       <h2>Soldes de l'équipe</h2>
-      <span class="badge-cabinet" id="empCount">0 assistante(s)</span>
+      <span class="badge-cabinet" id="empCount">0 personne(s)</span>
     </div>
     <div class="grid" id="dashboardGrid"></div>
   </section>
@@ -698,7 +699,14 @@
   <section class="view" id="view-equipe">
     <div class="two-col">
       <div class="card stack edit-only">
-        <h2 style="font-size:17px;" id="empFormTitle">Ajouter une assistante</h2>
+        <h2 style="font-size:17px;" id="empFormTitle">Ajouter un membre de l'équipe</h2>
+        <div class="field" style="flex:none;">
+          <label>Fonction</label>
+          <div class="segmented" id="empRole">
+            <button type="button" class="active" data-role="assistante">Assistante</button>
+            <button type="button" data-role="entretien">Agent d'entretien</button>
+          </div>
+        </div>
         <div class="form-row">
           <div class="field">
             <label>Nom</label>
@@ -1594,8 +1602,8 @@
     selects.forEach(sel => {
       const prev = sel.value;
       sel.innerHTML = employees.length
-        ? employees.map(e => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join('')
-        : `<option value="">Aucune assistante — ajoutez-en une dans "Équipe"</option>`;
+        ? employees.map(e => `<option value="${e.id}">${escapeHtml(e.name)}${e.role === 'entretien' ? ' (entretien)' : ''}</option>`).join('')
+        : `<option value="">Aucune personne — ajoutez-en une dans "Équipe"</option>`;
       if(employees.some(e => e.id === prev)) sel.value = prev;
     });
     const hist = $('histFilter');
@@ -1615,10 +1623,10 @@
   }
 
   function renderDashboard(){
-    $('empCount').textContent = employees.length + ' assistante(s)';
+    $('empCount').textContent = employees.length + ' personne(s)';
     const grid = $('dashboardGrid');
     if(!employees.length){
-      grid.innerHTML = `<div class="empty">Aucune assistante enregistrée pour l'instant.<br>Rendez-vous dans l'onglet "Équipe" pour en ajouter une.</div>`;
+      grid.innerHTML = `<div class="empty">Aucune personne enregistrée pour l'instant.<br>Rendez-vous dans l'onglet "Équipe" pour en ajouter une.</div>`;
       return;
     }
     grid.innerHTML = employees.map(emp => {
@@ -1642,7 +1650,7 @@
           <div class="emp-head">
             <div>
               <div class="emp-name">${escapeHtml(emp.name)}</div>
-              <div class="emp-contract">${emp.weeklyHours}h/sem contrat · ${emp.weeklyDays} j/sem</div>
+              <div class="emp-contract">${roleLabel(emp)} · ${emp.weeklyHours}h/sem contrat · ${emp.weeklyDays} j/sem</div>
               <div class="emp-contract" style="${gap ? 'color:var(--danger);' : ''}">${scheduled.toFixed(2)}h/sem planifiées (horaires habituels)</div>
             </div>
           </div>
@@ -1809,13 +1817,13 @@
       <div style="display:flex; justify-content:space-between; align-items:center; padding:9px 0; border-bottom:1px solid var(--surface-2);">
         <div>
           <div style="font-weight:600; font-size:14px;">${escapeHtml(emp.name)}</div>
-          <div style="font-size:12px; color:var(--text-muted);">${emp.weeklyHours}h/sem · ${emp.weeklyDays} j/sem</div>
+          <div style="font-size:12px; color:var(--text-muted);">${roleLabel(emp)} · ${emp.weeklyHours}h/sem · ${emp.weeklyDays} j/sem</div>
         </div>
         <div style="display:flex; gap:6px;">
           <button class="edit-only btn small ghost" data-edit-emp="${emp.id}">Modifier</button>
           <button class="edit-only btn small danger-ghost" data-remove="${emp.id}">Retirer</button>
         </div>
-      </div>`).join('') : `<div class="empty">Aucune assistante pour l'instant.</div>`;
+      </div>`).join('') : `<div class="empty">Personne dans l'équipe pour l'instant.</div>`;
 
     $('teamList').querySelectorAll('[data-remove]').forEach(btn => {
       btn.addEventListener('click', () => removeEmployee(btn.dataset.remove));
@@ -3668,6 +3676,12 @@
 
   // ---------- Actions ----------
   let editingEmployeeId = null;
+  let empRoleValue = 'assistante';
+  const roleLabel = (emp) => emp && emp.role === 'entretien' ? 'Agent d\'entretien' : 'Assistante';
+  function setEmpRole(role){
+    empRoleValue = role;
+    document.querySelectorAll('#empRole button').forEach(b => b.classList.toggle('active', b.dataset.role === role));
+  }
 
   async function addEmployee(){
     if(!editUnlocked) return;
@@ -3680,10 +3694,10 @@
     }
     if(editingEmployeeId){
       const emp = employees.find(e => e.id === editingEmployeeId);
-      if(emp){ emp.name = name; emp.weeklyHours = weeklyHours; emp.weeklyDays = weeklyDays; }
+      if(emp){ emp.name = name; emp.weeklyHours = weeklyHours; emp.weeklyDays = weeklyDays; emp.role = empRoleValue; }
       editingEmployeeId = null;
     }else{
-      employees.push({ id: uid(), name, weeklyHours, weeklyDays, defaultSchedule: [] });
+      employees.push({ id: uid(), name, weeklyHours, weeklyDays, role: empRoleValue, defaultSchedule: [] });
     }
     await saveEmployees();
     resetEmployeeForm();
@@ -3698,6 +3712,7 @@
     $('empName').value = emp.name;
     $('empHours').value = emp.weeklyHours;
     $('empDays').value = emp.weeklyDays;
+    setEmpRole(emp.role === 'entretien' ? 'entretien' : 'assistante');
     $('empFormTitle').textContent = `Modifier ${emp.name}`;
     $('empSubmit').textContent = 'Enregistrer les modifications';
     $('empCancelEdit').style.display = 'inline-flex';
@@ -3713,7 +3728,8 @@
     $('empName').value = '';
     $('empHours').value = '35';
     $('empDays').value = '5';
-    $('empFormTitle').textContent = 'Ajouter une assistante';
+    setEmpRole('assistante');
+    $('empFormTitle').textContent = 'Ajouter un membre de l\'équipe';
     $('empSubmit').textContent = "Ajouter à l'équipe";
     $('empCancelEdit').style.display = 'none';
   }
@@ -3974,6 +3990,7 @@
       if(btn) switchTab(btn.dataset.tab);
     });
     $('empSubmit').addEventListener('click', addEmployee);
+    $('empRole').addEventListener('click', (e) => { const b = e.target.closest('button'); if(b) setEmpRole(b.dataset.role); });
     $('empCancelEdit').addEventListener('click', cancelEditEmployee);
     $('ajSubmit').addEventListener('click', addAjustement);
     $('cpSubmit').addEventListener('click', addCPPris);
