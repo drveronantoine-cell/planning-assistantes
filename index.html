@@ -1786,9 +1786,9 @@
   function renderAjustements(){
     $('ajValidationHint').textContent = editUnlocked
       ? ''
-      : 'Vos saisies seront visibles immédiatement mais ne compteront dans le solde qu\'après validation par le cabinet.';
+      : 'Votre saisie sera transmise au cabinet et ne comptera dans le solde qu\'après validation.';
 
-    const recent = entries.filter(e => e.type === 'ajustement')
+    const recent = entries.filter(e => e.type === 'ajustement' && (editUnlocked || e.status !== 'pending'))
       .sort((a,b) => b.date.localeCompare(a.date)).slice(0, 8);
     $('ajRecent').innerHTML = recent.length ? recent.map(e => {
       const em = employees.find(x => x.id === e.employeeId);
@@ -1851,7 +1851,7 @@
     }else{
       $('cpCardTitle').textContent = 'Demander des congés payés';
       $('cpSubmit').textContent = 'Envoyer la demande de CP';
-      $('cpValidationHint').textContent = 'Ceci est une demande : elle sera visible immédiatement dans "Demandes en attente", mais ne sera déduite de votre solde qu\'une fois validée par le cabinet.';
+      $('cpValidationHint').textContent = 'Ceci est une demande : elle est transmise au cabinet et ne sera déduite de votre solde qu\'une fois validée.';
     }
 
     const recent = entries.filter(e => e.type === 'cp_correction')
@@ -3923,7 +3923,7 @@
     const box = $('toValidateBox');
     const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement' || e.type === 'demande_continu'))
       .sort((a,b) => (a.date||'').localeCompare(b.date||''));
-    if(!pend.length){ box.style.display = 'none'; return; }
+    if(!editUnlocked || !pend.length){ box.style.display = 'none'; return; }
     box.style.display = '';
     $('toValidateCount').textContent = pend.length + ' en attente';
     $('toValidateList').innerHTML = pend.map(e => {
@@ -3969,7 +3969,7 @@
 
   function updateBadges(){
     const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement' || e.type === 'demande_continu')).length;
-    setBadge('badge-assistantes', pend);
+    setBadge('badge-assistantes', editUnlocked ? pend : 0);
     setBadge('badge-problemes', problemes.filter(p => p.status === 'nouveau').length);
     setBadge('badge-echeances', echeances.filter(e => echStatus(e).level !== 'ok').length);
   }
