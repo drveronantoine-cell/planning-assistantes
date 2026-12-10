@@ -495,6 +495,9 @@
       <label style="display:flex; align-items:center; gap:6px; font-size:13px; font-weight:600; color:var(--text-muted);">
         <input type="checkbox" id="planHasSlot2"> Ajouter un 2e créneau (pause déjeuner)
       </label>
+      <label id="planContinuWrap" style="display:none; align-items:center; gap:6px; font-size:13px; font-weight:600; color:var(--text-muted);" title="L'assistante reste à disposition du cabinet avec 20 min de pause : le temps de pause habituel est retiré de sa journée, le ticket restaurant est conservé.">
+        <input type="checkbox" id="planContinu"> ☕ Journée continue (reste à disposition, pause 20 min — la pause habituelle est décomptée, ticket resto conservé)
+      </label>
       <div class="form-row" id="planSlot2Wrap" style="display:none;">
         <div class="field">
           <label>Après-midi — début</label>
@@ -1579,6 +1582,7 @@
         kind: 'assistante', id: emp.id, name: emp.name, colorIdx: idx,
         slots: slots || [], hours, isDefault,
         formation: formationFor(emp.id, iso),
+        continu: !!(explicit && explicit.continu),
         absent: cpTakenFor(emp.id, iso) || sickFor(emp.id, iso),
         absentIcon: sickFor(emp.id, iso) ? '🤒' : '🌴', absentLabel: sickFor(emp.id, iso) ? 'Arrêt maladie' : 'CP'
       };
@@ -2704,6 +2708,7 @@
         const kindPrefix = o.kind === 'praticien' ? '🩺 ' : '';
         const timeLabel = o.slots.length ? formatSlotsLabel(o.slots) : (o.formation ? 'Formation' : '—');
         const extras = [];
+        if(o.continu) extras.push('☕ journée continue');
         o.slots.forEach(slot => {
           if(slot.practId){
             const p = practitioners.find(x => x.id === slot.practId);
@@ -2763,6 +2768,10 @@
     $('planTaskWrap1').style.display = hasSlot2 ? '' : 'none';
     $('planStart1').value = hasSlot2 ? slots[1].start : '14:00';
     $('planEnd1').value = hasSlot2 ? slots[1].end : '18:00';
+    const isContinu = !!(existing && existing.continu && hasSlot2);
+    $('planContinu').checked = isContinu;
+    $('planContinu').dataset.gap = isContinu ? String(existing.continuGap || 0) : '0';
+    $('planContinuWrap').style.display = hasSlot2 ? 'flex' : 'none';
 
     const practOpts = (selected) => `<option value="">— aucun binôme —</option>` +
       practitioners.map(p => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>🩺 ${escapeHtml(p.name)}</option>`).join('');
@@ -2780,6 +2789,38 @@
     updatePlanDuration();
     $('planEditor').style.display = 'flex';
     $('planEditor').scrollIntoView({behavior:'smooth', block:'nearest'});
+  }
+
+  function timeToMin(t){ const [h,m] = t.split(':').map(Number); return h*60+m; }
+  function minToTime(m){ m = Math.max(0, Math.min(23*60+59, m)); return String(Math.floor(m/60)).padStart(2,'0') + ':' + String(m%60).padStart(2,'0'); }
+
+  // Applique / retire la règle « journée continue » : la pause habituelle est retirée, la fin de journée avance d'autant
+  function toggleContinu(){
+    const cb = $('planContinu');
+    if(cb.checked){
+      if(!$('planHasSlot2').checked){ cb.checked = false; return; }
+      const gap = timeToMin($('planStart1').value) - timeToMin($('planEnd0').value);
+      if(gap <= 0){ alert("Aucune pause habituelle entre les deux créneaux : rien à décompter."); cb.checked = false; return; }
+      const newEnd = timeToMin($('planEnd1').value) - gap;
+      if(newEnd <= timeToMin($('planEnd0').value)){ alert("La pause est plus longue que le 2e créneau : impossible."); cb.checked = false; return; }
+      cb.dataset.gap = String(gap);
+      const oldS1 = $('planStart1').value, oldE1 = $('planEnd1').value;
+      $('planStart1').value = $('planEnd0').value;
+      $('planEnd1').value = minToTime(newEnd);
+      if($('planTaskStart1').value === oldS1) $('planTaskStart1').value = $('planStart1').value;
+      if($('planTaskEnd1').value === oldE1) $('planTaskEnd1').value = $('planEnd1').value;
+    }else{
+      const gap = parseInt(cb.dataset.gap || '0', 10);
+      if(gap > 0){
+        const oldS1 = $('planStart1').value, oldE1 = $('planEnd1').value;
+        $('planStart1').value = minToTime(timeToMin($('planEnd0').value) + gap);
+        $('planEnd1').value = minToTime(timeToMin(oldE1) + gap);
+        if($('planTaskStart1').value === oldS1) $('planTaskStart1').value = $('planStart1').value;
+        if($('planTaskEnd1').value === oldE1) $('planTaskEnd1').value = $('planEnd1').value;
+      }
+      cb.dataset.gap = '0';
+    }
+    updatePlanDuration();
   }
 
   function computeDuration(start, end){
@@ -2849,7 +2890,8 @@
     entries = entries.filter(e => !(e.employeeId === planSelectedCell.employeeId && e.type === 'planning' && e.date === planSelectedCell.date));
     entries.push({
       id: uid(), employeeId: planSelectedCell.employeeId, date: planSelectedCell.date,
-      type: 'planning', slots, hours: totalSlotsHours(slots)
+      type: 'planning', slots, hours: totalSlotsHours(slots),
+      ...(($('planHasSlot2').checked && $('planContinu').checked) ? { continu: true, continuGap: parseInt($('planContinu').dataset.gap || '0', 10) } : {})
     });
     await saveEntries();
     $('planEditor').style.display = 'none';
@@ -4049,8 +4091,11 @@
     $('planHasSlot2').addEventListener('change', (e) => {
       $('planSlot2Wrap').style.display = e.target.checked ? '' : 'none';
       $('planTaskWrap1').style.display = e.target.checked ? '' : 'none';
+      $('planContinuWrap').style.display = e.target.checked ? 'flex' : 'none';
+      if(!e.target.checked){ $('planContinu').checked = false; $('planContinu').dataset.gap = '0'; }
       updatePlanDuration();
     });
+    $('planContinu').addEventListener('change', toggleContinu);
     $('planSave').addEventListener('click', savePlanCell);
     $('planDelete').addEventListener('click', deletePlanCell);
     $('planOff').addEventListener('click', markPlanOff);
