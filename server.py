@@ -14,6 +14,8 @@ vers jsonbin.io, donc pas de souci de perte de données au redémarrage.
 
 import json
 import os
+import threading
+import time
 import urllib.request
 import urllib.error
 from flask import Flask, jsonify, request, Response
@@ -23,6 +25,96 @@ app = Flask(__name__)
 JSONBIN_ID = os.environ.get("JSONBIN_ID", "")
 JSONBIN_KEY = os.environ.get("JSONBIN_KEY", "")
 JSONBIN_BASE = f"https://api.jsonbin.io/v3/b/{JSONBIN_ID}"
+
+# Notifications (optionnel) : service gratuit ntfy.sh -> notification sur le téléphone.
+#   NTFY_TOPIC = un nom secret et difficile à deviner (ex. cabinet-asm-k7x92qf)
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
+NTFY_SERVER = os.environ.get("NTFY_SERVER", "https://ntfy.sh")
+
+REQUEST_TIMEOUT = 20  # secondes, plus tolérant qu'avant (était 10)
+MAX_ATTEMPTS = 3
+
+
+def _open_with_retry(req):
+    """Envoie la requête à jsonbin.io, avec 2 nouvelles tentatives en cas de
+    lenteur/coupure passagère, avant d'abandonner."""
+    last_err = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT)
+        except urllib.error.HTTPError:
+            raise  # une vraie erreur HTTP (403, 404...) ne se résout pas en réessayant
+        except urllib.error.URLError as e:
+            last_err = e
+            if attempt < MAX_ATTEMPTS:
+                time.sleep(1.5 * attempt)  # petite pause avant de réessayer
+    raise last_err
+
+
+def _ids(items):
+    return {x.get("id") for x in (items or []) if isinstance(x, dict) and x.get("id")}
+
+
+def _detect_requests(old, new):
+    """Compare l'ancienne et la nouvelle version des données et décrit les
+    NOUVELLES demandes (sans aucun texte libre ni donnée patient)."""
+    emp = {e.get("id"): e.get("name", "?") for e in (new.get("employees") or []) if isinstance(e, dict)}
+    lines = []
+    old_entries = _ids(old.get("entries"))
+    for e in new.get("entries") or []:
+        if not isinstance(e, dict) or e.get("id") in old_entries or e.get("status") != "pending":
+            continue
+        who = emp.get(e.get("employeeId"), "?")
+        if e.get("type") == "cp_pris":
+            lines.append(f"🌴 Demande de CP — {who}")
+        elif e.get("type") == "ajustement":
+            lines.append(f"⏱️ Ajustement d'heures à valider — {who}")
+        else:
+            lines.append(f"⏳ Demande à valider — {who}")
+    labels = [
+        ("savRequests", "🛠️ Nouvelle demande de SAV"),
+        ("commandes", "📦 Nouveau matériel à commander"),
+        ("courses", "🛒 Nouvel article à acheter"),
+        ("problemes", "💡 Nouveau problème / suggestion"),
+    ]
+    for key, label in labels:
+        n = len(_ids(new.get(key)) - _ids(old.get(key)))
+        if n:
+            lines.append(label + (f" (×{n})" if n > 1 else ""))
+    return lines
+
+
+def _notify(lines):
+    if not NTFY_TOPIC or not lines:
+        return
+    try:
+        req = urllib.request.Request(
+            f"{NTFY_SERVER}/{NTFY_TOPIC}",
+            data="\n".join(lines[:8]).encode("utf-8"),
+            method="POST",
+            headers={"Title": "Cabinet : nouvelle demande".encode("utf-8").decode("latin-1"),
+                     "Tags": "bell", "User-Agent": "SuiviHeuresCabinet/1.0"},
+        )
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as exc:  # une notification ratée ne doit jamais bloquer l'enregistrement
+        print("Notification échouée :", exc)
+
+
+def _read_previous():
+    """Lit l'état actuel avant écrasement (une seule tentative, sinon None)."""
+    if not NTFY_TOPIC:
+        return None
+    try:
+        req = urllib.request.Request(
+            JSONBIN_BASE + "/latest",
+            headers={"X-Master-Key": JSONBIN_KEY, "X-Bin-Meta": "false",
+                     "User-Agent": "Mozilla/5.0 (compatible; SuiviHeuresCabinet/1.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as res:
+            return json.loads(res.read().decode("utf-8"))
+    except Exception as exc:
+        print("Notification : état précédent illisible :", exc)
+        return None
 
 
 def _add_cors(resp):
@@ -55,13 +147,13 @@ def get_data():
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
+        with _open_with_retry(req) as res:
             data = json.loads(res.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         return jsonify({"error": f"HTTP {e.code} depuis jsonbin.io", "detail": detail}), 502
     except urllib.error.URLError as e:
-        return jsonify({"error": str(e)}), 502
+        return jsonify({"error": f"jsonbin.io injoignable après {MAX_ATTEMPTS} tentatives : {e}"}), 502
     return jsonify(data)
 
 
@@ -70,6 +162,7 @@ def set_data():
     if not JSONBIN_ID or not JSONBIN_KEY:
         return jsonify({"error": "Serveur non configuré (JSONBIN_ID / JSONBIN_KEY manquants)"}), 500
     payload = request.get_json(force=True, silent=True) or {}
+    previous = _read_previous()
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         JSONBIN_BASE,
@@ -82,13 +175,17 @@ def set_data():
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
+        with _open_with_retry(req) as res:
             res.read()
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         return jsonify({"error": f"HTTP {e.code} depuis jsonbin.io", "detail": detail}), 502
     except urllib.error.URLError as e:
-        return jsonify({"error": str(e)}), 502
+        return jsonify({"error": f"jsonbin.io injoignable après {MAX_ATTEMPTS} tentatives : {e}"}), 502
+    if previous is not None:
+        lines = _detect_requests(previous, payload)
+        if lines:
+            threading.Thread(target=_notify, args=(lines,), daemon=True).start()
     return jsonify({"ok": True})
 
 
