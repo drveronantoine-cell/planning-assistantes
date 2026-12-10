@@ -93,7 +93,7 @@ def _notify(lines):
             data="\n".join(lines[:8]).encode("utf-8"),
             method="POST",
             headers={"Title": "Cabinet : nouvelle demande".encode("utf-8").decode("latin-1"),
-                     "Tags": "bell", "User-Agent": "SuiviHeuresCabinet/1.0"},
+                     "Tags": "bell", "Priority": "high", "User-Agent": "SuiviHeuresCabinet/1.0"},
         )
         urllib.request.urlopen(req, timeout=10).read()
     except Exception as exc:  # une notification ratée ne doit jamais bloquer l'enregistrement
