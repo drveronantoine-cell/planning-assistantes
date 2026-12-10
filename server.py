@@ -31,6 +31,13 @@ JSONBIN_BASE = f"https://api.jsonbin.io/v3/b/{JSONBIN_ID}"
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
 NTFY_SERVER = os.environ.get("NTFY_SERVER", "https://ntfy.sh")
 
+# Sauvegarde automatique quotidienne (optionnelle) : créez un 2e "bin" sur jsonbin.io
+# (contenu {} ) et mettez son identifiant dans BACKUP_BIN_ID. Une copie complète y est
+# écrite au plus une fois par 24 h (elle remplace la copie précédente).
+BACKUP_BIN_ID = os.environ.get("BACKUP_BIN_ID", "")
+BACKUP_EVERY = 24 * 3600
+_last_backup = 0.0
+
 REQUEST_TIMEOUT = 20  # secondes, plus tolérant qu'avant (était 10)
 MAX_ATTEMPTS = 3
 
@@ -117,6 +124,27 @@ def _read_previous():
         return None
 
 
+def _maybe_backup(payload):
+    """Écrit une copie de secours dans le 2e bin, au plus une fois par jour."""
+    global _last_backup
+    if not BACKUP_BIN_ID or time.time() - _last_backup < BACKUP_EVERY:
+        return
+    _last_backup = time.time()  # évite plusieurs tentatives simultanées
+    try:
+        req = urllib.request.Request(
+            f"https://api.jsonbin.io/v3/b/{BACKUP_BIN_ID}",
+            data=json.dumps(payload).encode("utf-8"),
+            method="PUT",
+            headers={"Content-Type": "application/json", "X-Master-Key": JSONBIN_KEY,
+                     "User-Agent": "Mozilla/5.0 (compatible; SuiviHeuresCabinet/1.0)"},
+        )
+        urllib.request.urlopen(req, timeout=20).read()
+        print("Sauvegarde quotidienne enregistrée.")
+    except Exception as exc:
+        _last_backup = 0.0  # on réessaiera à la prochaine écriture
+        print("Sauvegarde quotidienne échouée :", exc)
+
+
 def _add_cors(resp):
     resp.headers["Access-Control-Allow-Origin"] = "*"
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
@@ -182,6 +210,8 @@ def set_data():
         return jsonify({"error": f"HTTP {e.code} depuis jsonbin.io", "detail": detail}), 502
     except urllib.error.URLError as e:
         return jsonify({"error": f"jsonbin.io injoignable après {MAX_ATTEMPTS} tentatives : {e}"}), 502
+    if BACKUP_BIN_ID:
+        threading.Thread(target=_maybe_backup, args=(payload,), daemon=True).start()
     if previous is not None:
         lines = _detect_requests(previous, payload)
         if lines:
