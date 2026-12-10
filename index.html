@@ -261,6 +261,13 @@
     background:var(--surface); color:var(--text-muted);
   }
   .section-btn.active{background:var(--primary-dark); color:white; border-color:var(--primary-dark);}
+  .nbadge{display:none; background:var(--danger); color:#fff; border-radius:99px; font-size:11px; font-weight:700; padding:1px 7px; margin-left:6px; font-family:'IBM Plex Mono', monospace;}
+  .nbadge.show{display:inline-block;}
+  .ech-row{display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 0; border-bottom:1px solid var(--surface-2); flex-wrap:wrap;}
+  .ech-status{font-size:11px; font-weight:700; padding:2px 8px; border-radius:99px; white-space:nowrap;}
+  .ech-late{background:var(--danger-tint); color:var(--danger);}
+  .ech-soon{background:var(--accent-tint); color:#8A5E1F;}
+  .ech-ok{background:var(--surface-2); color:var(--text-muted);}
   .module{display:none;}
   .module.active{display:block;}
 
@@ -387,13 +394,21 @@
   <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px; flex-wrap:wrap;">
     <div class="badge-cabinet" id="serverStatus" style="cursor:default;">Chargement…</div>
     <button class="btn ghost small" id="lockToggle" type="button">🔒 Lecture seule — Déverrouiller</button>
+    <button class="btn ghost small edit-only" id="backupBtn" type="button">💾 Télécharger une sauvegarde</button>
+    <button class="btn ghost small edit-only" id="restoreBtn" type="button">♻️ Restaurer une sauvegarde</button>
+    <input type="file" id="restoreFile" accept="application/json,.json" style="display:none;">
+  </div>
+  <div id="backupBanner" class="card" style="display:none; margin-bottom:14px; background:var(--accent-tint); border-color:#E8CF9B;">
+    <span style="font-size:13px;">💾 Aucune sauvegarde téléchargée depuis plus de 7 jours. </span>
+    <button class="btn small" id="backupBannerBtn" type="button">Télécharger maintenant</button>
   </div>
 
   <div class="sections" id="sections">
-    <button class="section-btn active" data-section="assistantes">Assistantes</button>
+    <button class="section-btn active" data-section="assistantes">Assistantes<span class="nbadge" id="badge-assistantes"></span></button>
     <button class="section-btn" data-section="praticiens">Praticiens</button>
     <button class="section-btn" data-section="materiel">Matériel</button>
-    <button class="section-btn" data-section="problemes">Problèmes / Suggestions</button>
+    <button class="section-btn" data-section="problemes">Problèmes / Suggestions<span class="nbadge" id="badge-problemes"></span></button>
+    <button class="section-btn" data-section="echeances">Échéances<span class="nbadge" id="badge-echeances"></span></button>
   </div>
 
   <div class="module active" id="module-assistantes">
@@ -409,6 +424,13 @@
 
   <!-- DASHBOARD -->
   <section class="view active" id="view-dashboard">
+    <div class="card stack" id="toValidateBox" style="display:none; margin-bottom:16px; border-color:#E8CF9B;">
+      <div class="section-title" style="margin-bottom:0;">
+        <h2 style="font-size:17px;">⏳ À valider</h2>
+        <span class="badge-cabinet" id="toValidateCount"></span>
+      </div>
+      <div id="toValidateList"></div>
+    </div>
     <div class="section-title">
       <h2>Soldes de l'équipe</h2>
       <span class="badge-cabinet" id="empCount">0 personne(s)</span>
@@ -1161,6 +1183,55 @@
   </div>
   <!-- /module-problemes -->
 
+  <!-- ÉCHÉANCES -->
+  <div class="module" id="module-echeances">
+    <div class="card stack edit-only" style="margin-bottom:14px;">
+      <h2 style="font-size:17px;">Ajouter une échéance</h2>
+      <p class="hint" style="margin-top:0;">Contrôles, maintenances, affichages obligatoires… Renseignez la date du dernier contrôle et la périodicité : l'échéance suivante est calculée et signalée en rouge quand elle approche. Les périodicités proposées sont à adapter à vos obligations réelles.</p>
+      <div class="form-row">
+        <div class="field">
+          <label>Modèle (facultatif)</label>
+          <select id="echModel"></select>
+        </div>
+        <div class="field">
+          <label>Intitulé</label>
+          <input type="text" id="echTitle" placeholder="Ex. Contrôle des extincteurs">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label>Catégorie</label>
+          <select id="echCat">
+            <option>Maintenance</option>
+            <option>Contrôle réglementaire</option>
+            <option>Affichage obligatoire</option>
+            <option>Autre</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Dernière réalisation</label>
+          <input type="date" id="echLast">
+        </div>
+        <div class="field">
+          <label>Tous les (mois)</label>
+          <input type="number" id="echMonths" min="1" max="120" value="12">
+        </div>
+      </div>
+      <div class="field">
+        <label>Note (facultatif)</label>
+        <input type="text" id="echNote" placeholder="Prestataire, n° de contrat…">
+      </div>
+      <div><button class="btn" id="echAdd" type="button">Ajouter l'échéance</button></div>
+    </div>
+    <div class="card stack">
+      <div class="section-title" style="margin-bottom:0;">
+        <h2 style="font-size:17px;">Échéances</h2>
+        <span class="badge-cabinet" id="echCount"></span>
+      </div>
+      <div id="echList"></div>
+    </div>
+  </div>
+
 </div>
 
 <script>
@@ -1201,6 +1272,7 @@
   let commandes = []; // { id, category: 'materiel'|'consommable', name, quantity, note, status, createdDate }
   let courses = []; // { id, name, note, bought, dateAchat, createdDate }
   let absences = []; // { id, practitionerId, dateDebut, dateFin, motif, createdDate }
+  let echeances = []; // { id, title, category, lastDate, months, note }
   let problemes = []; // { id, type: 'probleme'|'suggestion', author, title, desc, date, status, solution, resolvedDate }
   let probType = 'probleme';
 
@@ -1305,7 +1377,7 @@
   async function loadAll(){
     if(!configured()){
       employees = []; entries = []; practitioners = []; caseTypes = []; cases = [];
-      savRequests = []; commandes = []; courses = []; absences = []; problemes = [];
+      savRequests = []; commandes = []; courses = []; absences = []; problemes = []; echeances = [];
       storageOffline = true;
       updateStorageBadge();
       return;
@@ -1324,6 +1396,7 @@
       courses = data.courses || [];
       absences = data.absences || [];
       problemes = data.problemes || [];
+      echeances = data.echeances || [];
       normalizeCPEntries();
       storageOffline = false;
       loadFailed = false;
@@ -1331,7 +1404,7 @@
       loadFailed = true;
       console.error('Impossible de charger les données depuis le serveur :', err);
       employees = []; entries = []; practitioners = []; caseTypes = []; cases = [];
-      savRequests = []; commandes = []; courses = []; absences = []; problemes = [];
+      savRequests = []; commandes = []; courses = []; absences = []; problemes = []; echeances = [];
       storageOffline = true;
     }
     updateStorageBadge();
@@ -1358,6 +1431,7 @@
       courses = data.courses || courses;
       absences = data.absences || absences;
       problemes = data.problemes || problemes;
+      echeances = data.echeances || echeances;
       normalizeCPEntries();
       renderAll();
     }catch(err){ /* on garde l'affichage actuel */ }
@@ -1368,6 +1442,10 @@
     entries.forEach(e => {
       if(e.type === 'cp_pris' && e.dates && e.dates.length) e.days = countCPFromDates(e.dates);
     });
+  }
+
+  function dataSnapshot(){
+    return { employees, entries, practitioners, caseTypes, cases, savRequests, commandes, courses, absences, problemes, echeances };
   }
 
   async function persist(){
@@ -1382,7 +1460,7 @@
       const res = await fetch(API_BASE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ employees, entries, practitioners, caseTypes, cases, savRequests, commandes, courses, absences, problemes })
+        body: JSON.stringify(dataSnapshot())
       });
       if(!res.ok) throw new Error('HTTP ' + res.status);
       storageOffline = false;
@@ -1433,6 +1511,7 @@
     document.body.classList.toggle('unlocked', editUnlocked);
     const btn = $('lockToggle');
     if(btn) btn.textContent = editUnlocked ? '🔓 Mode édition actif — Verrouiller' : '🔒 Lecture seule — Déverrouiller';
+    if(typeof renderBackupBanner === 'function') renderBackupBanner();
   }
 
   function toggleLock(){
@@ -3714,6 +3793,209 @@
     renderPraticiens();
     renderMateriel();
     renderProblemes();
+    renderToValidate();
+    renderEcheances();
+    updateBadges();
+    renderBackupBanner();
+  }
+
+  // ---------- À valider / pastilles ----------
+  function renderToValidate(){
+    const box = $('toValidateBox');
+    const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement'))
+      .sort((a,b) => (a.date||'').localeCompare(b.date||''));
+    if(!pend.length){ box.style.display = 'none'; return; }
+    box.style.display = '';
+    $('toValidateCount').textContent = pend.length + ' en attente';
+    $('toValidateList').innerHTML = pend.map(e => {
+      const em = employees.find(x => x.id === e.employeeId);
+      const name = em ? escapeHtml(em.name) : '—';
+      let label, right;
+      if(e.type === 'cp_pris'){
+        label = '🌴 Demande de CP · ' + (e.dates && e.dates.length ? e.dates.map(fmtDate).join(', ') : fmtDate(e.date) + (e.returnDate ? ' → reprise le ' + fmtDate(e.returnDate) : ''));
+        right = `${e.days} j`;
+      }else{
+        label = '⏱️ Ajustement d\'heures · ' + fmtDate(e.date) + (e.label ? ' · ' + escapeHtml(e.label) : '');
+        right = (e.hours >= 0 ? '+' : '') + Number(e.hours).toFixed(2) + ' h';
+      }
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--surface-2); flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:600; font-size:13px;">${name}</div>
+            <div style="font-size:12px; color:var(--text-muted);">${label}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="mono" style="font-size:13px;">${right}</span>
+            <button class="edit-only btn small ghost" data-tv-ok="${e.id}">✓ Valider</button>
+            <button class="edit-only btn small danger-ghost" data-tv-no="${e.id}">✕ Rejeter</button>
+          </div>
+        </div>`;
+    }).join('') + `<p class="hint" style="margin:8px 0 0;">Déverrouillez le mode édition pour valider ou rejeter.</p>`;
+    $('toValidateList').querySelectorAll('[data-tv-ok]').forEach(b => b.addEventListener('click', () => {
+      const e = entries.find(x => x.id === b.dataset.tvOk);
+      if(e && e.type === 'cp_pris') approveCPPris(e.id); else approveAjustement(b.dataset.tvOk);
+    }));
+    $('toValidateList').querySelectorAll('[data-tv-no]').forEach(b => b.addEventListener('click', () => deleteEntry(b.dataset.tvNo)));
+  }
+
+  function setBadge(id, n){
+    const el = $(id);
+    if(!el) return;
+    el.textContent = n > 0 ? String(n) : '';
+    el.classList.toggle('show', n > 0);
+  }
+
+  function updateBadges(){
+    const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement')).length;
+    setBadge('badge-assistantes', pend);
+    setBadge('badge-problemes', problemes.filter(p => p.status === 'nouveau').length);
+    setBadge('badge-echeances', echeances.filter(e => echStatus(e).level !== 'ok').length);
+  }
+
+  // ---------- Échéances ----------
+  const ECH_MODELS = [
+    { t: 'Extincteurs — vérification', c: 'Contrôle réglementaire', m: 12 },
+    { t: 'Installation électrique — vérification', c: 'Contrôle réglementaire', m: 12 },
+    { t: 'Document unique d\'évaluation des risques — mise à jour', c: 'Contrôle réglementaire', m: 12 },
+    { t: 'Autoclave — maintenance / contrôle', c: 'Maintenance', m: 12 },
+    { t: 'Compresseur / aspiration — entretien', c: 'Maintenance', m: 12 },
+    { t: 'Appareil de radiologie — contrôle', c: 'Contrôle réglementaire', m: 12 },
+    { t: 'Circuits d\'eau des units — désinfection', c: 'Maintenance', m: 6 },
+    { t: 'Trousse d\'urgence — péremption des produits', c: 'Contrôle réglementaire', m: 6 },
+    { t: 'Affichages obligatoires — vérification', c: 'Affichage obligatoire', m: 12 }
+  ];
+
+  function addMonthsISO(iso, n){
+    const d = new Date(iso + 'T00:00:00');
+    const day = d.getDate();
+    d.setMonth(d.getMonth() + n);
+    if(d.getDate() !== day) d.setDate(0); // fin de mois (ex. 31 janvier + 1 mois)
+    return isoOf(d);
+  }
+
+  function echNext(e){
+    if(!e.lastDate) return todayISO();
+    return addMonthsISO(e.lastDate, e.months || 12);
+  }
+
+  function echStatus(e){
+    const next = echNext(e);
+    const days = Math.round((new Date(next + 'T00:00:00') - new Date(todayISO() + 'T00:00:00')) / 86400000);
+    if(days < 0) return { level: 'late', days, next, label: `En retard de ${-days} j` };
+    if(days <= 30) return { level: 'soon', days, next, label: days === 0 ? 'Aujourd\'hui' : `Dans ${days} j` };
+    return { level: 'ok', days, next, label: `Dans ${days} j` };
+  }
+
+  function renderEcheances(){
+    const sel = $('echModel');
+    if(sel && !sel.dataset.filled){
+      sel.innerHTML = '<option value="">— choisir un modèle —</option>' + ECH_MODELS.map((m,i) => `<option value="${i}">${escapeHtml(m.t)}</option>`).join('');
+      sel.dataset.filled = '1';
+    }
+    const list = echeances.slice().sort((a,b) => echNext(a).localeCompare(echNext(b)));
+    $('echCount').textContent = list.length + ' échéance(s)';
+    $('echList').innerHTML = list.length ? list.map(e => {
+      const st = echStatus(e);
+      return `
+        <div class="ech-row">
+          <div style="min-width:200px; flex:1;">
+            <div style="font-weight:600; font-size:14px;">${escapeHtml(e.title)}</div>
+            <div style="font-size:12px; color:var(--text-muted);">${escapeHtml(e.category || '')} · tous les ${e.months} mois · dernière : ${e.lastDate ? fmtDate(e.lastDate) : 'jamais'} · prochaine : <strong>${fmtDate(st.next)}</strong>${e.note ? ' · ' + escapeHtml(e.note) : ''}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="ech-status ech-${st.level}">${st.label}</span>
+            <button class="edit-only btn small ghost" data-ech-done="${e.id}">✓ Fait aujourd'hui</button>
+            <button class="edit-only btn small ghost" data-ech-date="${e.id}">Modifier la date</button>
+            <button class="edit-only btn small danger-ghost" data-ech-del="${e.id}">Suppr.</button>
+          </div>
+        </div>`;
+    }).join('') : `<div class="empty">Aucune échéance enregistrée.</div>`;
+    $('echList').querySelectorAll('[data-ech-done]').forEach(b => b.addEventListener('click', () => echDone(b.dataset.echDone)));
+    $('echList').querySelectorAll('[data-ech-date]').forEach(b => b.addEventListener('click', () => echChangeDate(b.dataset.echDate)));
+    $('echList').querySelectorAll('[data-ech-del]').forEach(b => b.addEventListener('click', () => echDelete(b.dataset.echDel)));
+  }
+
+  async function addEcheance(){
+    if(!editUnlocked) return;
+    const title = $('echTitle').value.trim();
+    const months = parseInt($('echMonths').value, 10);
+    if(!title || !months || months < 1){ alert('Merci de renseigner un intitulé et une périodicité en mois.'); return; }
+    echeances.push({ id: uid(), title, category: $('echCat').value, lastDate: $('echLast').value || null, months, note: $('echNote').value.trim() || null });
+    const ok = await persist();
+    $('echTitle').value = ''; $('echNote').value = ''; $('echLast').value = ''; $('echModel').value = '';
+    renderAll();
+    if(ok) showToast('Échéance ajoutée.');
+  }
+
+  async function echDone(id){
+    if(!editUnlocked) return;
+    const e = echeances.find(x => x.id === id);
+    if(!e) return;
+    e.lastDate = todayISO();
+    const ok = await persist();
+    renderAll();
+    if(ok) showToast('Échéance mise à jour : prochaine le ' + fmtDate(echNext(e)) + '.');
+  }
+
+  async function echChangeDate(id){
+    if(!editUnlocked) return;
+    const e = echeances.find(x => x.id === id);
+    if(!e) return;
+    const v = prompt('Date de dernière réalisation (AAAA-MM-JJ) :', e.lastDate || todayISO());
+    if(v === null) return;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(v.trim())){ alert('Format attendu : AAAA-MM-JJ (ex. 2026-12-10).'); return; }
+    e.lastDate = v.trim();
+    await persist();
+    renderAll();
+  }
+
+  async function echDelete(id){
+    if(!editUnlocked) return;
+    if(!confirm('Supprimer cette échéance ?')) return;
+    echeances = echeances.filter(x => x.id !== id);
+    await persist();
+    renderAll();
+  }
+
+  // ---------- Sauvegarde ----------
+  const BACKUP_KEY = 'cabinetLastBackup';
+  function getLastBackup(){ try{ return parseInt(localStorage.getItem(BACKUP_KEY) || '0', 10) || 0; }catch(e){ return 0; } }
+  function renderBackupBanner(){
+    const el = $('backupBanner');
+    if(!el) return;
+    const old = Date.now() - getLastBackup() > 7 * 86400000;
+    el.style.display = (editUnlocked && !loadFailed && configured() && old) ? '' : 'none';
+  }
+  function downloadBackup(){
+    if(!editUnlocked || loadFailed) return;
+    const blob = new Blob([JSON.stringify(dataSnapshot(), null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'sauvegarde-cabinet-' + todayISO() + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    try{ localStorage.setItem(BACKUP_KEY, String(Date.now())); }catch(e){}
+    renderBackupBanner();
+    showToast('Sauvegarde téléchargée.');
+  }
+  function restoreBackup(file){
+    if(!editUnlocked || !file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      let d;
+      try{ d = JSON.parse(reader.result); }catch(err){ alert('Fichier illisible : ce n\'est pas une sauvegarde valide.'); return; }
+      if(!d || !Array.isArray(d.employees) || !Array.isArray(d.entries)){ alert('Ce fichier ne ressemble pas à une sauvegarde du cabinet.'); return; }
+      if(!confirm(`Restaurer cette sauvegarde (${d.employees.length} personne(s), ${d.entries.length} saisies) ? Les données actuelles seront REMPLACÉES.`)) return;
+      employees = d.employees; entries = d.entries;
+      practitioners = d.practitioners || []; caseTypes = d.caseTypes || []; cases = d.cases || [];
+      savRequests = d.savRequests || []; commandes = d.commandes || []; courses = d.courses || [];
+      absences = d.absences || []; problemes = d.problemes || []; echeances = d.echeances || [];
+      normalizeCPEntries();
+      const ok = await persist();
+      renderAll();
+      showToast(ok ? 'Sauvegarde restaurée.' : 'Restauration affichée mais non enregistrée sur le serveur.', !ok);
+    };
+    reader.readAsText(file);
   }
 
   // ---------- Actions ----------
@@ -4008,6 +4290,7 @@
     $('module-praticiens').classList.toggle('active', name === 'praticiens');
     $('module-materiel').classList.toggle('active', name === 'materiel');
     $('module-problemes').classList.toggle('active', name === 'problemes');
+    $('module-echeances').classList.toggle('active', name === 'echeances');
   }
 
   // ---------- Init ----------
@@ -4024,6 +4307,15 @@
     renderAll();
 
     $('lockToggle').addEventListener('click', toggleLock);
+    $('backupBtn').addEventListener('click', downloadBackup);
+    $('backupBannerBtn').addEventListener('click', downloadBackup);
+    $('restoreBtn').addEventListener('click', () => $('restoreFile').click());
+    $('restoreFile').addEventListener('change', (e) => { restoreBackup(e.target.files[0]); e.target.value = ''; });
+    $('echAdd').addEventListener('click', addEcheance);
+    $('echModel').addEventListener('change', (e) => {
+      const m = ECH_MODELS[parseInt(e.target.value, 10)];
+      if(m){ $('echTitle').value = m.t; $('echCat').value = m.c; $('echMonths').value = m.m; }
+    });
     document.addEventListener('visibilitychange', () => { if(!document.hidden) refreshFromServer(); });
     window.addEventListener('focus', refreshFromServer);
 
