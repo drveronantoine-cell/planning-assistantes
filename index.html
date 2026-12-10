@@ -417,7 +417,7 @@
     <button class="tab active" data-tab="dashboard">Tableau de bord</button>
     <button class="tab" data-tab="planning">Planning</button>
     <button class="tab" data-tab="ajustements">Crédits / débits</button>
-    <button class="tab" data-tab="conges">Congés</button>
+    <button class="tab" data-tab="conges">Congés &amp; demandes</button>
     <button class="tab" data-tab="equipe">Équipe</button>
     <button class="tab" data-tab="historique">Historique</button>
   </div>
@@ -644,6 +644,22 @@
         </div>
         <p class="hint" id="cpValidationHint" style="margin-top:0;"></p>
       </div>
+      <div class="card stack">
+        <h2 style="font-size:17px;" id="contCardTitle">Demander une journée continue</h2>
+        <p class="hint" style="margin-top:0;">Pour un jour donné : vous restez à disposition du cabinet avec 20 min de pause. Le temps de pause habituel est retiré de la journée (vous finissez plus tôt) et le ticket restaurant est conservé.</p>
+        <div class="form-row">
+          <div class="field">
+            <label>Assistante</label>
+            <select id="contEmployee" class="emp-select"></select>
+          </div>
+          <div class="field">
+            <label>Jour concerné</label>
+            <input type="date" id="contDate">
+          </div>
+        </div>
+        <div><button class="btn primary" id="contSubmit">Envoyer la demande</button></div>
+        <p class="hint" id="contHint" style="margin-top:0;"></p>
+      </div>
       <div class="card stack edit-only">
         <h2 style="font-size:17px;">Acquisition mensuelle</h2>
         <p class="hint" style="margin-top:0;">Ajoute 2,5 jours ouvrables au compteur de l'assistante sélectionnée, pour le mois en cours (règle légale standard).</p>
@@ -667,6 +683,14 @@
       </div>
       <p class="hint" style="margin-top:0;">Demandes faites par une assistante — sans effet sur le solde tant qu'elles ne sont pas validées ici.</p>
       <div id="cpPendingList"></div>
+    </div>
+
+    <div class="card stack edit-only" style="margin-top:14px;">
+      <div class="section-title" style="margin-bottom:0;">
+        <h2 style="font-size:17px;">Demandes de journée continue en attente</h2>
+        <span class="badge-cabinet" id="contPendingCount">0 en attente</span>
+      </div>
+      <div id="contPendingList"></div>
     </div>
 
     <div class="card stack edit-only" style="margin-top:14px;">
@@ -1681,7 +1705,7 @@
 
   // ---------- Renderers ----------
   function fillEmployeeSelects(){
-    const selects = [$('planEmployee'), $('ajEmployee'), $('cpEmployee'), $('acqEmployee'), $('corEmployee'), $('schedEmployee'), $('sickEmployee')];
+    const selects = [$('planEmployee'), $('ajEmployee'), $('cpEmployee'), $('acqEmployee'), $('corEmployee'), $('schedEmployee'), $('sickEmployee'), $('contEmployee')];
     selects.forEach(sel => {
       const prev = sel.value;
       sel.innerHTML = employees.length
@@ -2535,7 +2559,7 @@
 
   function renderHistorique(){
     const filter = $('histFilter').value || 'all';
-    const list = entries.filter(e => e.type !== 'planning' && (filter === 'all' || e.employeeId === filter))
+    const list = entries.filter(e => e.type !== 'planning' && e.type !== 'demande_continu' && (filter === 'all' || e.employeeId === filter))
       .sort((a,b) => b.date.localeCompare(a.date));
 
     if(!list.length){
@@ -3793,16 +3817,111 @@
     renderPraticiens();
     renderMateriel();
     renderProblemes();
+    renderContinuRequests();
     renderToValidate();
     renderEcheances();
     updateBadges();
     renderBackupBanner();
   }
 
+  // ---------- Journée continue (demandes) ----------
+  // Calcule la journée continue d'une assistante pour un jour donné, ou une erreur lisible.
+  function continuPlan(empId, iso){
+    if(isFrenchHoliday(iso)) return { error: 'Ce jour est férié (non travaillé).' };
+    if(cpTakenFor(empId, iso)) return { error: 'Un CP est posé ce jour-là.' };
+    if(sickFor(empId, iso)) return { error: 'Arrêt maladie ce jour-là.' };
+    const explicit = planningFor(empId, iso);
+    if(explicit && (explicit.off || explicit.formation)) return { error: 'Ce jour est marqué non travaillé / en formation.' };
+    let slots = explicit ? normalizePlanSlots(explicit) : normalizeDaySlots(defaultScheduleFor(empId, iso));
+    if(!slots || slots.length < 2) return { error: 'Pas de pause déjeuner prévue ce jour-là : rien à décompter.' };
+    slots = JSON.parse(JSON.stringify(slots));
+    const gap = timeToMin(slots[1].start) - timeToMin(slots[0].end);
+    if(gap <= 0) return { error: 'Aucune pause entre les deux créneaux ce jour-là.' };
+    const newEnd = timeToMin(slots[1].end) - gap;
+    if(newEnd <= timeToMin(slots[0].end)) return { error: 'La pause est plus longue que le 2e créneau.' };
+    const oldS = slots[1].start, oldE = slots[1].end;
+    slots[1].start = slots[0].end;
+    slots[1].end = minToTime(newEnd);
+    if(slots[1].taskStart === oldS) slots[1].taskStart = slots[1].start;
+    if(slots[1].taskEnd === oldE) slots[1].taskEnd = slots[1].end;
+    return { slots, gap };
+  }
+
+  async function applyContinuToPlanning(empId, iso){
+    const r = continuPlan(empId, iso);
+    if(r.error) return r.error;
+    entries = entries.filter(e => !(e.employeeId === empId && e.type === 'planning' && e.date === iso));
+    entries.push({ id: uid(), employeeId: empId, date: iso, type: 'planning', slots: r.slots, hours: totalSlotsHours(r.slots), continu: true, continuGap: r.gap });
+    return null;
+  }
+
+  async function requestContinu(){
+    const empId = $('contEmployee').value;
+    const iso = $('contDate').value;
+    if(!empId){ alert('Ajoutez d\'abord une assistante dans l\'onglet Équipe.'); return; }
+    if(!iso){ alert('Merci de choisir le jour concerné.'); return; }
+    if(iso < todayISO()){ alert('Choisissez un jour à venir.'); return; }
+    if(entries.some(e => e.type === 'demande_continu' && e.status === 'pending' && e.employeeId === empId && e.date === iso)){
+      alert('Une demande est déjà en attente pour ce jour.'); return;
+    }
+    const check = continuPlan(empId, iso);
+    if(check.error){ alert(check.error); return; }
+    if(editUnlocked){
+      await applyContinuToPlanning(empId, iso);
+      const ok = await saveEntries();
+      $('contDate').value = '';
+      renderAll();
+      if(ok) showToast('Journée continue appliquée au planning.');
+      return;
+    }
+    entries.push({ id: uid(), employeeId: empId, date: iso, type: 'demande_continu', status: 'pending' });
+    const ok = await saveEntries();
+    $('contDate').value = '';
+    renderAll();
+    if(ok) showToast('Votre demande de journée continue a bien été envoyée, en attente de validation.');
+  }
+
+  async function approveContinu(id){
+    if(!editUnlocked) return;
+    const e = entries.find(x => x.id === id);
+    if(!e) return;
+    const err = await applyContinuToPlanning(e.employeeId, e.date);
+    if(err){ alert('Impossible d\'appliquer : ' + err + ' La demande est conservée, vous pouvez la rejeter.'); return; }
+    entries = entries.filter(x => x.id !== id);
+    const ok = await saveEntries();
+    renderAll();
+    if(ok) showToast('Journée continue appliquée au planning.');
+  }
+
+  function renderContinuRequests(){
+    const pend = entries.filter(e => e.type === 'demande_continu' && e.status === 'pending').sort((a,b) => a.date.localeCompare(b.date));
+    $('contPendingCount').textContent = pend.length + ' en attente';
+    $('contPendingList').innerHTML = pend.length ? pend.map(e => {
+      const em = employees.find(x => x.id === e.employeeId);
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--surface-2);">
+          <div>
+            <div style="font-weight:600; font-size:13px;">${em ? escapeHtml(em.name) : '—'}</div>
+            <div style="font-size:12px; color:var(--text-muted);">☕ Journée continue le ${fmtDate(e.date)}</div>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn small ghost" data-cont-ok="${e.id}">✓ Valider</button>
+            <button class="btn small danger-ghost" data-cont-no="${e.id}">✕ Rejeter</button>
+          </div>
+        </div>`;
+    }).join('') : `<div class="empty">Aucune demande en attente.</div>`;
+    $('contPendingList').querySelectorAll('[data-cont-ok]').forEach(b => b.addEventListener('click', () => approveContinu(b.dataset.contOk)));
+    $('contPendingList').querySelectorAll('[data-cont-no]').forEach(b => b.addEventListener('click', () => deleteEntry(b.dataset.contNo)));
+    if($('contSubmit')){
+      $('contSubmit').textContent = editUnlocked ? 'Appliquer au planning' : 'Envoyer la demande';
+      $('contHint').textContent = editUnlocked ? '' : 'Ceci est une demande : elle ne modifie le planning qu\'une fois validée par le cabinet.';
+    }
+  }
+
   // ---------- À valider / pastilles ----------
   function renderToValidate(){
     const box = $('toValidateBox');
-    const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement'))
+    const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement' || e.type === 'demande_continu'))
       .sort((a,b) => (a.date||'').localeCompare(b.date||''));
     if(!pend.length){ box.style.display = 'none'; return; }
     box.style.display = '';
@@ -3811,7 +3930,10 @@
       const em = employees.find(x => x.id === e.employeeId);
       const name = em ? escapeHtml(em.name) : '—';
       let label, right;
-      if(e.type === 'cp_pris'){
+      if(e.type === 'demande_continu'){
+        label = '☕ Journée continue le ' + fmtDate(e.date);
+        right = '';
+      }else if(e.type === 'cp_pris'){
         label = '🌴 Demande de CP · ' + (e.dates && e.dates.length ? e.dates.map(fmtDate).join(', ') : fmtDate(e.date) + (e.returnDate ? ' → reprise le ' + fmtDate(e.returnDate) : ''));
         right = `${e.days} j`;
       }else{
@@ -3833,7 +3955,7 @@
     }).join('') + `<p class="hint" style="margin:8px 0 0;">Déverrouillez le mode édition pour valider ou rejeter.</p>`;
     $('toValidateList').querySelectorAll('[data-tv-ok]').forEach(b => b.addEventListener('click', () => {
       const e = entries.find(x => x.id === b.dataset.tvOk);
-      if(e && e.type === 'cp_pris') approveCPPris(e.id); else approveAjustement(b.dataset.tvOk);
+      if(e && e.type === 'cp_pris') approveCPPris(e.id); else if(e && e.type === 'demande_continu') approveContinu(e.id); else approveAjustement(b.dataset.tvOk);
     }));
     $('toValidateList').querySelectorAll('[data-tv-no]').forEach(b => b.addEventListener('click', () => deleteEntry(b.dataset.tvNo)));
   }
@@ -3846,7 +3968,7 @@
   }
 
   function updateBadges(){
-    const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement')).length;
+    const pend = entries.filter(e => e.status === 'pending' && (e.type === 'cp_pris' || e.type === 'ajustement' || e.type === 'demande_continu')).length;
     setBadge('badge-assistantes', pend);
     setBadge('badge-problemes', problemes.filter(p => p.status === 'nouveau').length);
     setBadge('badge-echeances', echeances.filter(e => echStatus(e).level !== 'ok').length);
@@ -4312,6 +4434,7 @@
     $('restoreBtn').addEventListener('click', () => $('restoreFile').click());
     $('restoreFile').addEventListener('change', (e) => { restoreBackup(e.target.files[0]); e.target.value = ''; });
     $('echAdd').addEventListener('click', addEcheance);
+    $('contSubmit').addEventListener('click', requestContinu);
     $('echModel').addEventListener('change', (e) => {
       const m = ECH_MODELS[parseInt(e.target.value, 10)];
       if(m){ $('echTitle').value = m.t; $('echCat').value = m.c; $('echMonths').value = m.m; }
